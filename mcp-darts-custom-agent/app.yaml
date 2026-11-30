@@ -13,3 +13,12 @@ command:
 health_check:
   path: /health
   timeout_seconds: 60
+
+# Audit-log wiring for the DARTS conversion flow. The app authenticates to the
+# workspace with its own service principal (host/credentials are injected as
+# default env vars), and needs these two values to write audit rows.
+env:
+  - name: DATABRICKS_WAREHOUSE_ID
+    value: '0e691da0025666c2'
+  - name: DARTS_AUDIT_TABLE
+    value: 'workspace.darts.conversion_audit_log'

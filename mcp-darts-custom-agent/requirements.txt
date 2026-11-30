@@ -4,3 +4,4 @@ gunicorn>=21.2,<22.0
 mcp>=1.10,<2.0
 uvicorn>=0.30,<1.0
 starlette>=0.27,<1.11
+databricks-sdk==0.122.0

@@ -50,13 +50,140 @@ _run_store: dict = {}
 
 
 # ---------------------------------------------------------------------------
+# Audit log (Delta table) — best-effort; failures are logged, never raised.
+# The app authenticates to the workspace via its own service principal
+# (DATABRICKS_HOST / DATABRICKS_CLIENT_ID / DATABRICKS_CLIENT_SECRET are
+# injected into every Databricks App by default).
+# ---------------------------------------------------------------------------
+AUDIT_TABLE_ENV = "DARTS_AUDIT_TABLE"
+AUDIT_WAREHOUSE_ENV = "DATABRICKS_WAREHOUSE_ID"
+AUDIT_RESULT_SAMPLE_CHARS = 2000
+
+_audit_client = None  # lazy singleton WorkspaceClient
+
+
+def _audit_write(statement: str, parameters: Optional[dict] = None) -> None:
+    """Execute one audit SQL statement against the warehouse. Never raises."""
+    try:
+        table = os.environ.get(AUDIT_TABLE_ENV)
+        warehouse_id = os.environ.get(AUDIT_WAREHOUSE_ENV)
+        if not table or not warehouse_id:
+            logger.warning(
+                "Audit env vars (%s, %s) not set; skipping audit write.",
+                AUDIT_TABLE_ENV, AUDIT_WAREHOUSE_ENV,
+            )
+            return
+
+        global _audit_client
+        if _audit_client is None:
+            from databricks.sdk import WorkspaceClient
+            _audit_client = WorkspaceClient()
+
+        # The parameter class was renamed across databricks-sdk versions
+        # (SqlStatementParameter -> StatementParameterListItem); import
+        # whichever this runtime provides.
+        try:
+            from databricks.sdk.service.sql import StatementParameterListItem as _SqlParam
+        except ImportError:  # older SDK
+            from databricks.sdk.service.sql import SqlStatementParameter as _SqlParam
+        sql_params = []
+        for pname, pvalue in (parameters or {}).items():
+            is_str = isinstance(pvalue, str)
+            sql_params.append(_SqlParam(
+                name=pname,
+                value=pvalue if is_str else str(pvalue),
+                type="STRING" if is_str else "INT",
+            ))
+
+        resp = _audit_client.statement_execution.execute_statement(
+            warehouse_id=warehouse_id,
+            statement=statement.format(table=table),
+            parameters=sql_params,
+            wait_timeout="50s",
+        )
+        state = None
+        if resp.status and resp.status.state:
+            state = resp.status.state.value if hasattr(resp.status.state, "value") else resp.status.state
+        if state != "SUCCEEDED":
+            err = resp.status.error.message if (resp.status and resp.status.error) else None
+            logger.warning(
+                
+                "Audit write did not succeed (state=%s, error=%s, warehouse=%s, statement=%.300s)",
+                state, err, warehouse_id, statement,
+            )
+    except Exception as exc:  # noqa: BLE001 — the audit log must never break a conversion
+        logger.warning(
+            "Audit write failed (non-fatal): %s [warehouse=%s, table_env=%s, statement=%.300s]",
+            exc, os.environ.get(AUDIT_WAREHOUSE_ENV), os.environ.get(AUDIT_TABLE_ENV), statement,
+            exc_info=True,
+        )
+
+
+def audit_submit(run_id: str, caller: str, filename: str, instructions: str) -> None:
+    """Insert a PROCESSING row for a freshly submitted DARTS run."""
+    _audit_write(
+        "INSERT INTO {table} (run_id, caller, filename, instructions, submitted_at, status) "
+        "VALUES (:run_id, :caller, :filename, :instructions, current_timestamp(), 'PROCESSING')",
+        {
+            "run_id": run_id,
+            "caller": caller,
+            "filename": filename,
+            "instructions": (instructions or "")[:1000],
+        },
+    )
+
+
+def audit_finish(
+    run_id: str,
+    status: str,
+    progress: Optional[int] = None,
+    error: Optional[str] = None,
+    result_sample: Optional[str] = None,
+) -> None:
+    """Update the audit row with the terminal state of a DARTS run."""
+    sets = ["status = :status", "completed_at = current_timestamp()"]
+    params: dict = {"run_id": run_id, "status": status}
+    if progress is not None:
+        sets.append("progress = :progress")
+        params["progress"] = int(progress)
+    if error is not None:
+        sets.append("error = :error")
+        params["error"] = str(error)[:2000]
+    if result_sample is not None:
+        sets.append("result_sample = :result_sample")
+        params["result_sample"] = result_sample[:AUDIT_RESULT_SAMPLE_CHARS]
+    _audit_write(
+        "UPDATE {table} SET " + ", ".join(sets) + " WHERE run_id = :run_id",
+        params,
+    )
+
+
+def audit_selftest() -> None:
+    """Probe the audit path once at startup so failures surface in app logs."""
+    probe_run_id = f"startup-selftest-{int(time.time())}"
+    logger.info("Audit self-test starting (probe_run_id=%s)", probe_run_id)
+    _audit_write(
+        "INSERT INTO {table} (run_id, caller, filename, instructions, submitted_at, status) "
+        "VALUES (:run_id, 'startup-selftest', 'probe.txt', 'audit path probe', current_timestamp(), 'PROCESSING')",
+        {"run_id": probe_run_id},
+    )
+    _audit_write(
+        "DELETE FROM {table} WHERE run_id = :run_id",
+        {"run_id": probe_run_id},
+    )
+    logger.info("Audit self-test finished (probe_run_id=%s)", probe_run_id)
+
+
+# ---------------------------------------------------------------------------
 # Shared DARTS flow (used by both the Flask endpoint and the MCP tool)
 # ---------------------------------------------------------------------------
 class DartsError(Exception):
     """Raised when the upstream DARTS run fails or cannot be completed."""
 
 
-def run_darts_conversion(file_bytes: bytes, filename: str, question: str) -> Tuple[bytes, str, str]:
+def run_darts_conversion(
+    file_bytes: bytes, filename: str, question: str, caller: str = "unknown"
+) -> Tuple[bytes, str, str]:
     """
     Submit a file + question to the upstream DARTS API, poll to completion,
     and return (result_zip_bytes, result_filename, run_id).
@@ -88,6 +215,7 @@ def run_darts_conversion(file_bytes: bytes, filename: str, question: str) -> Tup
     # Store the run metadata in memory
     _run_store[run_id] = submit_json
     logger.info("Run submitted. run_id=%s", run_id)
+    audit_submit(run_id, caller, filename, question)
 
     # Poll until COMPLETED (or terminal failure)
     poll_url = f"{BASE_URL}/runs/{run_id}"
@@ -99,6 +227,7 @@ def run_darts_conversion(file_bytes: bytes, filename: str, question: str) -> Tup
 
         if status in ("FAILED", "CANCELLED"):
             logger.error("Run %s ended with status %s", run_id, status)
+            audit_finish(run_id, "FAILED", error=f"run ended with status {status}")
             raise DartsError(f"run {run_id} ended with status {status}")
 
         logger.info("Poll attempt %d/%d — run_id=%s status=%s", attempt, MAX_POLL_ATTEMPTS, run_id, status)
@@ -120,6 +249,7 @@ def run_darts_conversion(file_bytes: bytes, filename: str, question: str) -> Tup
         status = poll_json.get("status", status)
         _run_store[run_id] = poll_json  # keep the latest snapshot
     else:
+        audit_finish(run_id, "FAILED", error="timed out waiting for the run to complete")
         raise DartsError(f"timed out waiting for run {run_id} to complete")
 
     # Download the result ZIP
@@ -130,6 +260,7 @@ def run_darts_conversion(file_bytes: bytes, filename: str, question: str) -> Tup
         result_resp.raise_for_status()
     except requests.RequestException as exc:
         logger.error("Result download failed: %s", exc)
+        audit_finish(run_id, "FAILED", error=f"result download failed: {exc}")
         raise DartsError(f"result download failed for run {run_id}: {exc}") from exc
 
     # Try to infer filename from Content-Disposition, fall back to default
@@ -139,6 +270,21 @@ def run_darts_conversion(file_bytes: bytes, filename: str, question: str) -> Tup
         result_filename = content_disp.split("filename=")[-1].strip().strip('"')
 
     logger.info("Run %s completed. Downloaded %d bytes.", run_id, len(result_resp.content))
+
+    # Peek inside the result ZIP for the audit sample (best-effort)
+    result_sample = None
+    try:
+        with zipfile.ZipFile(io.BytesIO(result_resp.content)) as zf:
+            for name in zf.namelist():
+                if name.endswith("/"):  # directory entry
+                    continue
+                result_sample = zf.read(name).decode("utf-8", errors="replace")
+                break
+    except zipfile.BadZipFile:
+        result_sample = "(result was not a valid ZIP)"
+    progress = _run_store.get(run_id, {}).get("progress_percentage")
+    audit_finish(run_id, "COMPLETED", progress=progress, result_sample=result_sample)
+
     return result_resp.content, result_filename, run_id
 
 
@@ -194,7 +340,9 @@ def invocations():
         return jsonify({"error": f"could not base64-decode 'file': {exc}"}), 400
 
     try:
-        zip_bytes, result_filename, run_id = run_darts_conversion(file_bytes, filename, question)
+        zip_bytes, result_filename, run_id = run_darts_conversion(
+            file_bytes, filename, question, caller="http:/invocations"
+        )
     except DartsError as exc:
         return jsonify({"error": str(exc)}), 502
 
@@ -245,7 +393,9 @@ def convert_sql_to_pyspark(
     file_bytes = sql_code.encode("utf-8")
 
     try:
-        zip_bytes, result_filename, run_id = run_darts_conversion(file_bytes, filename, question)
+        zip_bytes, result_filename, run_id = run_darts_conversion(
+            file_bytes, filename, question, caller="mcp:convert_sql_to_pyspark"
+        )
     except DartsError as exc:
         return f"Error: DARTS conversion failed: {exc}"
 
@@ -289,6 +439,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.mount("/", WSGIMiddleware(flask_app))  # serves /health and /invocations
+
+# Probe the audit path at startup so any failure is visible in the app logs.
+audit_selftest()
 
 
 # ---------------------------------------------------------------------------
