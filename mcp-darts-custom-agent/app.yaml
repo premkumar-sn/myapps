@@ -1,0 +1,15 @@
+command:
+  - gunicorn
+  - --bind
+  - "0.0.0.0:$DATABRICKS_APP_PORT"
+  - --workers
+  - "1"
+  - --timeout
+  - "600"
+  - --worker-class
+  - uvicorn.workers.UvicornWorker
+  - agent:app
+
+health_check:
+  path: /health
+  timeout_seconds: 60
