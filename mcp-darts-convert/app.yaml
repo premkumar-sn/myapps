@@ -1,0 +1,59 @@
+# Databricks App "mcp-darts-convert": the custom AI agent, exposed as an MCP server (/mcp) for Genie Code.
+# Settings reference: DEPLOYMENT.md, section "Settings". Values marked <...> must be filled in before deploying.
+command: ["python", "-m", "darts_agent.mcp_server"]
+
+env:
+  # How the agent reaches DARTS:
+  #   "direct" -> DARTS REST API at DARTS_BASE_URL (what the POC runs with)
+  #   "mcp"    -> a DARTS MCP server at DARTS_MCP_URL (e.g. the mcp-darts-mock App)
+  #   "proxy"  -> REST through the Unity Catalog HTTP connection DARTS_CONNECTION
+  #   "fake"   -> in-process stand-in, no network
+  - name: DARTS_TRANSPORT
+    value: "direct"
+  - name: DARTS_MCP_URL              # only for "mcp": URL of the DARTS MCP server + /mcp
+    value: "https://<mcp-darts-mock-app-url>/mcp"
+  - name: DARTS_MCP_AUTH             # "databricks" = send this App's OAuth token (needed for Databricks Apps)
+    value: "databricks"
+  - name: LLM_ENDPOINT               # chat model for intent detection (check exact name in Serving / Unity Gateway)
+    value: "databricks-gpt-oss-120b"
+  # Task 2: run artifacts (session metadata, response.zip, extracted files, final_response.json).
+  # Empty = don't store (then no zip download link).
+  - name: DARTS_VOLUME_PATH
+    value: "/Volumes/workspace/default/darts_artifacts"
+  # Audit tables (sql/02_create_audit_tables.sql) are written through a SQL warehouse.
+  # Set the warehouse id (SQL Warehouses -> your warehouse -> Overview); empty = audit disabled.
+  - name: DATABRICKS_WAREHOUSE_ID
+    value: "<sql-warehouse-id>"
+  - name: DARTS_AUDIT_TABLE
+    value: "workspace.darts.conversion_audit_log"
+  - name: DARTS_AUDIT_HISTORY_TABLE
+    value: "workspace.darts.conversion_audit_log_history"
+  # Session flow: follow-up queries send the chat session's run_id on POST /runs.
+  - name: DARTS_SEND_RUN_ID
+    value: "true"
+  # run_id sent on a new session's first query. Empty = leave it out, DARTS assigns the id
+  # (the mock turns "0" into a run literally named "0").
+  - name: DARTS_NEW_RUN_ID
+    value: ""
+  - name: DARTS_RUN_ID_FIELD
+    value: "run_id"
+  # Follow-ups should send no file. Today's mock rejects a POST without a file, so keep "true"
+  # (re-send the earlier code) until the API accepts it; then set "false".
+  - name: DARTS_FOLLOWUP_SEND_FILE
+    value: "true"
+  # get_status field telling whether to call get_result (missing = true)
+  - name: DARTS_DOWNLOAD_FILE_FIELD
+    value: "DownloadFile"
+  # Seconds one convert_code call waits for DARTS before answering "processing" + run_id
+  - name: DARTS_TOOL_WAIT_S
+    value: "120"
+  # Public URL of this App for the zip download link; empty = taken from the incoming request
+  - name: APP_PUBLIC_URL
+    value: ""
+  - name: LOG_LEVEL
+    value: "INFO"
+  # Only for DARTS_TRANSPORT=direct/proxy. Swap in the real DARTS REST API URL here when available.
+  - name: DARTS_BASE_URL
+    value: "https://mockapi-3gez.onrender.com/api/v1"
+  - name: DARTS_CONNECTION
+    value: "darts_conn"

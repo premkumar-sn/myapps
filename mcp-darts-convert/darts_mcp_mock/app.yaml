@@ -1,0 +1,7 @@
+# Databricks App: DARTS MCP mock (wraps the DARTS mock REST API as MCP tools)
+command: ["python", "-m", "darts_mcp_mock.server"]
+env:
+  - name: DARTS_TRANSPORT
+    value: "direct"          # calls the mock REST API directly; "fake" = no network
+  - name: DARTS_BASE_URL
+    value: "https://mockapi-3gez.onrender.com/api/v1"

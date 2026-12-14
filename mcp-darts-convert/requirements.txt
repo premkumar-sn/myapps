@@ -1,0 +1,8 @@
+# Runtime deps for the Databricks App (Apps installs requirements.txt automatically)
+mcp>=1.9,<2              # FastMCP API; mcp 2.x renamed it, so pin to v1 for now
+langgraph>=0.4
+httpx>=0.27
+databricks-sdk>=0.50
+databricks-langchain>=0.5   # ChatDatabricks for intent classification
+mlflow>=3.1                 # ResponsesAgent wrapper + tracing
+uvicorn>=0.30
