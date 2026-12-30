@@ -1,0 +1,55 @@
+catalog: "main"
+schema: "default"
+
+volume:
+  base_path: "/Volumes/main/default/healthcare_claims/input/"
+
+tables:
+  bronze_claims: "main.default.bronze_healthcare_claims"
+  bronze_audit: "main.default.bronze_ingestion_audit"
+  silver_claims: "main.default.silver_healthcare_claims"
+  silver_duplicates: "main.default.silver_duplicate_claims"
+  silver_quarantine: "main.default.silver_quarantine_claims"
+  gold_reconciliation: "main.default.gold_payment_reconciliation"
+  gold_fraud: "main.default.gold_fraud_detection"
+  gold_claims_summary: "main.default.gold_claims_summary"
+  gold_provider_summary: "main.default.gold_provider_summary"
+  gold_fraud_summary: "main.default.gold_fraud_summary"
+  dq_audit: "main.default.data_quality_audit"
+  pipeline_audit: "main.default.pipeline_execution_audit"
+
+compute:
+  cluster_id: "0314-123456-abcdef12"
+
+reconciliation:
+  priority:
+    - "STATUS_MISMATCH"
+    - "OVER_APPROVED"
+    - "PARTIALLY_PAID"
+    - "UNPAID"
+    - "REVIEW_REQUIRED"
+    - "MATCHED"
+    - "NOT_EVALUABLE"
+
+fraud_rules:
+  rule_1_high_value:
+    threshold: 50000.00
+    weight: 25
+  rule_2_duplicate_claims:
+    weight: 30
+  rule_3_over_approved:
+    weight: 25
+  rule_4_same_patient_provider_same_day:
+    weight: 20
+  rule_5_frequency_30_days:
+    threshold_claims: 5
+    window_days: 30
+    weight: 30
+  rule_6_rejected_claim_paid:
+    weight: 20
+
+score_cap: 100
+risk_thresholds:
+  low_max: 29
+  medium_max: 59
+  high_min: 60

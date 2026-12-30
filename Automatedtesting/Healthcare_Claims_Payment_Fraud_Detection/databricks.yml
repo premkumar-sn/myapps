@@ -1,0 +1,26 @@
+bundle:
+  name: Healthcare_Claims_Payment_Fraud_Detection
+
+include:
+  - resources/*.yml
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+    variables:
+      cluster_id: "0314-123456-abcdef12"
+
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/.bundle/${bundle.name}/${bundle.target}
+    variables:
+      cluster_id: "prod-cluster-id-placeholder"
+
+variables:
+  cluster_id:
+    description: "Existing Databricks compute cluster ID for running pipeline tasks"
+    default: "0314-123456-abcdef12"

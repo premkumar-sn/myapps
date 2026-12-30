@@ -1,0 +1,108 @@
+resources:
+  jobs:
+    healthcare_claims_pipeline:
+      name: "Healthcare Claims Payment Reconciliation & Fraud Detection"
+      description: "End-to-end Medallion claims processing pipeline with Unity Catalog, Delta Lake, payment reconciliation, and fraud detection."
+      
+      parameters:
+        - name: "config_path"
+          default: "config/config.yaml"
+        - name: "volume_path"
+          default: "/Volumes/main/default/healthcare_claims/input/"
+
+      tasks:
+        # Task 1: Bronze Ingestion
+        - task_key: "bronze_ingestion"
+          existing_cluster_id: ${var.cluster_id}
+          python_wheel_task: null
+          spark_python_task:
+            python_file: "src/main.py"
+            parameters:
+              - "--step"
+              - "bronze"
+              - "--config"
+              - "{{job.parameters.config_path}}"
+          timeout_seconds: 3600
+          max_retries: 2
+          min_retry_interval_millis: 5000
+
+        # Task 2: Silver Transformation
+        - task_key: "silver_transformation"
+          depends_on:
+            - task_key: "bronze_ingestion"
+          existing_cluster_id: ${var.cluster_id}
+          spark_python_task:
+            python_file: "src/main.py"
+            parameters:
+              - "--step"
+              - "silver"
+              - "--config"
+              - "{{job.parameters.config_path}}"
+          timeout_seconds: 3600
+          max_retries: 2
+          min_retry_interval_millis: 5000
+
+        # Task 3: Payment Reconciliation
+        - task_key: "payment_reconciliation"
+          depends_on:
+            - task_key: "silver_transformation"
+          existing_cluster_id: ${var.cluster_id}
+          spark_python_task:
+            python_file: "src/main.py"
+            parameters:
+              - "--step"
+              - "reconcile"
+              - "--config"
+              - "{{job.parameters.config_path}}"
+          timeout_seconds: 3600
+          max_retries: 2
+          min_retry_interval_millis: 5000
+
+        # Task 4: Fraud Detection
+        - task_key: "fraud_detection"
+          depends_on:
+            - task_key: "silver_transformation"
+          existing_cluster_id: ${var.cluster_id}
+          spark_python_task:
+            python_file: "src/main.py"
+            parameters:
+              - "--step"
+              - "fraud"
+              - "--config"
+              - "{{job.parameters.config_path}}"
+          timeout_seconds: 3600
+          max_retries: 2
+          min_retry_interval_millis: 5000
+
+        # Task 5: Gold Aggregation
+        - task_key: "gold_aggregation"
+          depends_on:
+            - task_key: "payment_reconciliation"
+            - task_key: "fraud_detection"
+          existing_cluster_id: ${var.cluster_id}
+          spark_python_task:
+            python_file: "src/main.py"
+            parameters:
+              - "--step"
+              - "gold"
+              - "--config"
+              - "{{job.parameters.config_path}}"
+          timeout_seconds: 3600
+          max_retries: 2
+          min_retry_interval_millis: 5000
+
+        # Task 6: Data Quality Validation
+        - task_key: "data_quality_validation"
+          depends_on:
+            - task_key: "gold_aggregation"
+          existing_cluster_id: ${var.cluster_id}
+          spark_python_task:
+            python_file: "src/main.py"
+            parameters:
+              - "--step"
+              - "dq"
+              - "--config"
+              - "{{job.parameters.config_path}}"
+          timeout_seconds: 1800
+          max_retries: 1
+          min_retry_interval_millis: 5000
